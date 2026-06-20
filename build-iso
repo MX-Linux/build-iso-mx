@@ -544,7 +544,23 @@ main_case() {
          1) do_stage_1   ;;
          2) do_stage_2   ;;
          3) do_stage_3   ;;
-         4) do_stage_4   ;;
+         4) # Auto-prep chroot if starting from -4 (skipping Stage 3)
+            if [[ $(readlink -f /proc/1/root) != / ]] && ! mountpoint -q "$sqfs_dir/proc" 2>/dev/null; then
+                say "Preparing chroot for stage 4"
+                cd "$script_dir"
+                prep_chroot
+                cd "$OLDPWD"
+                # Enter chroot and run Stage 4 from /Build
+                local args="-4"
+                [[ -n $auto_mode    ]] && args="$args --auto"
+                [[ -n $interactive  ]] && args="$args --interactive"
+                [[ -n $quiet_mode   ]] && args="$args --quiet"
+                [[ -n $manual_mode  ]] && args="$args --manual"
+                [[ $color_mode != high ]] && args="$args --COLOR=$color_mode"
+                $SUDO chroot "$sqfs_dir" "$build_dir/$ME" $args
+                my_exit
+            fi
+            do_stage_4   ;;
          5) do_stage_5   ;;
          6) do_stage_6   ;;
          7) do_stage_7   ;;
