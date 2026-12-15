@@ -3146,7 +3146,7 @@ Bootloader_Data
             if command -v uc-tool >/dev/null 2>&1; then
                 say "Inject ucode into initrd.gz"
                 local uc_color=; [[ $color_mode == "off" ]] && uc_color="--no-color"
-                uc-tool $uc_color -u amd,intel -F "$sqfs_dir/lib/firmware" -i "$initrd_gz" \
+                PATH=$root_path uc-tool $uc_color -u amd,intel -F "$sqfs_dir/lib/firmware" -i "$initrd_gz" \
                     || warn "ucode injection failed -- initrd.gz may lack ucode"
             else
                 say "uc-tool not found -- skipping ucode injection into initrd.gz"
