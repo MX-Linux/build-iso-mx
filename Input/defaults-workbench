@@ -7,8 +7,8 @@
 # which has the highest
 #----------------------------------------------------------------------
 
-DISTRO_VERSION="25.2_Workbench"
-RELEASE_DATE="May 31, 2026"
+DISTRO_VERSION="25.4_Workbench"
+RELEASE_DATE="December 20, 2026"
 
 ARCH="amd64"
 ISO_FLAV="mxworkbench64"
