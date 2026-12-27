@@ -556,7 +556,9 @@ main() {
         local chroot_cache_opts="chroot $work_name $sqfs_dir"
         local deboot_cache_opts
         if [[ ${DISTRO_FAMILY:-debian} = arch ]]; then
-            deboot_cache_opts="pacstrap $ARCH $sqfs_dir"
+            # PACSTRAP_CACHE_ID keeps profiles that bootstrap from other
+            # repositories away from the plain Arch cache.
+            deboot_cache_opts="pacstrap ${PACSTRAP_CACHE_ID:-$ARCH} $sqfs_dir"
         fi
 
         # Select template root for all stages (not just Stage 0).
@@ -973,7 +975,7 @@ do_stage_2() {
         : "${PACMAN_MIRRORLIST:=Input/arch/mirrorlist}"
         pacman_conf_src=$script_dir/${PACMAN_CONF#./}
         mirror_src=$script_dir/${PACMAN_MIRRORLIST#./}
-        if ! is_arch_host; then
+        if ! use_host_pacman_conf; then
             [[ -r "$pacman_conf_src" ]] || fatal "Missing PACMAN_CONF: $(pqw "$PACMAN_CONF")"
             [[ -r "$mirror_src" ]] || fatal "Missing PACMAN_MIRRORLIST: $(pqw "$PACMAN_MIRRORLIST")"
         fi
@@ -991,7 +993,7 @@ do_stage_2() {
             # shellcheck disable=SC2086
             say "pacstrap to $(pq "$sqfs_dir") with: $(pq $PACSTRAP_PACKAGES)"
 
-            if is_arch_host; then
+            if use_host_pacman_conf; then
                 # On Arch host, use native pacman configuration
                 say "Using host pacman configuration (Arch Linux)"
                 import_mxarch_key
@@ -1000,7 +1002,8 @@ do_stage_2() {
                 local pacstrap_ret=${PIPESTATUS[0]}
                 (( pacstrap_ret == 0 )) || fatal "pacstrap failed"
             else
-                # On Debian/MX host, provide dedicated config + mirrors
+                # On Debian/MX host (or for a profile with its own
+                # repositories), provide dedicated config + mirrors
                 local pacman_work=$work_dir/pacman
                 $SUDO mkdir -p "$pacman_work"
                 local pacman_conf=$pacman_work/pacman.conf
@@ -1008,6 +1011,7 @@ do_stage_2() {
                 $SUDO cp "$mirror_src" "$mirrorlist"
                 $SUDO cp "$pacman_conf_src" "$pacman_conf"
                 $SUDO sed -i "s|^Include = /etc/pacman.d/mirrorlist$|Include = $mirrorlist|" "$pacman_conf"
+                stage_extra_mirrorlists "$pacman_conf_src" "$pacman_conf" "$pacman_work"
 
                 # Ensure the host keyring exists for signature verification.
                 if [[ ! -d /etc/pacman.d/gnupg ]] || [[ -z $(ls -A /etc/pacman.d/gnupg 2>/dev/null) ]]; then
@@ -1024,6 +1028,7 @@ do_stage_2() {
                 # included) with the host keyring, so the MX Arch key has to be
                 # trusted here too -- the in-chroot import happens much later.
                 import_mxarch_key
+                import_profile_key || fatal "Could not trust the repository key $(pqw "$PACMAN_EXTRA_KEY")"
 
                 # shellcheck disable=SC2086
                 pacstrap_with_keyring_retry "$pacman_conf" "$sqfs_dir" $PACSTRAP_PACKAGES
@@ -1057,6 +1062,7 @@ do_stage_2() {
         if ! $SUDO grep -q '^\[extra\]' "$sqfs_dir/etc/pacman.conf"; then
             fatal "Target pacman.conf is missing repository sections (e.g. [extra]). Check $(pqw "$PACMAN_CONF")"
         fi
+        check_target_mirrorlists "$sqfs_dir"
 
         # Avoid mkinitcpio warnings about missing vconsole config in minimal installs.
         if [[ ! -e "$sqfs_dir/etc/vconsole.conf" ]]; then
@@ -2083,7 +2089,8 @@ do_stage_4_arch() {
         pacman-key --init 2>&1 | tr '\r' '\n'
         ret=${PIPESTATUS[0]}
         (( ret == 0 )) || error "pacman-key --init failed"
-        pacman-key --populate archlinux 2>&1 | tr '\r' '\n'
+        # shellcheck disable=SC2086
+        pacman-key --populate ${PACMAN_KEYRINGS:-archlinux} 2>&1 | tr '\r' '\n'
         ret=${PIPESTATUS[0]}
         (( ret == 0 )) || error "pacman-key --populate failed"
         # Trust the MX Arch repository's signing key. It is not part of
@@ -5135,6 +5142,10 @@ mount_deb_cache() {
 #------------------------------------------------------------------------------
 mount_pacman_cache() {
     local pacman_dir=$sqfs_dir/var/cache/pacman/pkg
+    # Rebuilt packages can share a file name with Arch's own; a shared cache
+    # would then hand pacman a file with the wrong checksum.
+    [[ -n ${PACSTRAP_CACHE_ID:-} ]] \
+        && local pacman_cache_dir="$remaster_dir/pacman-cache/$PACSTRAP_CACHE_ID"
     mkdir -p "$pacman_cache_dir"
     $SUDO find "$pacman_cache_dir" -maxdepth 1 -type f \( -name '*.part' -o -name '*.lck' \) -delete 2>/dev/null || true
     bind_mount "$pacman_cache_dir" "$pacman_dir"
@@ -6429,6 +6440,68 @@ ensure_archlinux_keyring_layout() {
 }
 
 #------------------------------------------------------------------------------
+# use_host_pacman_conf
+# True when pacstrap can run with the host's own pacman configuration: an Arch
+# host, and a profile that does not bring repositories of its own.
+#------------------------------------------------------------------------------
+use_host_pacman_conf() {
+    [[ -z ${PACMAN_EXTRA_KEY:-} ]] && is_arch_host
+}
+
+#------------------------------------------------------------------------------
+# stage_extra_mirrorlists <conf source> <conf copy> <work dir>
+# Copy every other mirrorlist named by an Include line from beside the source
+# configuration to the work directory, and point the copy there.  In the target
+# these files come from the distribution's own mirrorlist packages.
+#------------------------------------------------------------------------------
+stage_extra_mirrorlists() {
+    local conf_src=$1 conf=$2 dest=$3 name
+    while read -r name; do
+        [[ $name == mirrorlist ]] && continue
+        [[ -r "$(dirname "$conf_src")/$name" ]] \
+            || fatal "Missing mirrorlist $(pqw "$name") beside $(pqw "$conf_src")"
+        $SUDO cp "$(dirname "$conf_src")/$name" "$dest/$name"
+        $SUDO sed -i "s|^Include = /etc/pacman.d/$name\$|Include = $dest/$name|" "$conf"
+    done < <(sed -n 's|^Include = /etc/pacman\.d/||p' "$conf_src" | sort -u)
+}
+
+#------------------------------------------------------------------------------
+# check_target_mirrorlists <root dir>
+# Every mirrorlist the target's pacman.conf includes must exist, or the first
+# pacman run in the chroot fails.
+#------------------------------------------------------------------------------
+check_target_mirrorlists() {
+    local root=$1 file
+    while read -r file; do
+        $SUDO test -s "$root$file" \
+            || fatal "Target lacks $(pqw "$file"). Is its mirrorlist package in PACSTRAP_PACKAGES?"
+    done < <($SUDO sed -n 's|^Include = ||p' "$root/etc/pacman.conf" | sort -u)
+}
+
+#------------------------------------------------------------------------------
+# import_profile_key
+# Trust, on the host, the signing key of a profile's own repositories.
+# PACMAN_EXTRA_KEY is a key file in this tree and PACMAN_EXTRA_KEY_ID its full
+# fingerprint.  The target gets the key from its keyring package instead, see
+# PACMAN_KEYRINGS.  Nothing to do for profiles that do not set it.
+#------------------------------------------------------------------------------
+import_profile_key() {
+    [[ -n ${PACMAN_EXTRA_KEY:-} ]] || return 0
+    local key_file=$script_dir/${PACMAN_EXTRA_KEY#./}
+    [[ -r $key_file && -n ${PACMAN_EXTRA_KEY_ID:-} ]] || return 1
+
+    if ! $SUDO pacman-key --list-keys "$PACMAN_EXTRA_KEY_ID" &>/dev/null; then
+        say "Import the repository signing key $(pq "$PACMAN_EXTRA_KEY_ID")"
+        $SUDO pacman-key --add "$key_file" 2>&1 | tr '\r' '\n'
+        (( PIPESTATUS[0] == 0 )) || return 1
+    fi
+    # Signing again is harmless and repairs an import that stopped half way.
+    # This also fails if the file does not hold the expected fingerprint.
+    $SUDO pacman-key --lsign-key "$PACMAN_EXTRA_KEY_ID" 2>&1 | tr '\r' '\n'
+    (( PIPESTATUS[0] == 0 ))
+}
+
+#------------------------------------------------------------------------------
 # import_mxarch_key
 # Trust the MX Arch repository signing key in the pacman keyring.  The key is not
 # part of archlinux-keyring, so every pacman run that syncs the [mxarch]
@@ -6589,7 +6662,9 @@ flavour_list() {
 compile_pkg_list() {
     local pkg_list exclude_list result
     pkg_list=$(gather "$1")
-    exclude_list=$(gather "$2")
+    # EXCLUDE_PACKAGES: per-profile exclusions, set in the defaults file.
+    # shellcheck disable=SC2086
+    exclude_list=$(gather "$2"; printf '%s\n' ${EXCLUDE_PACKAGES:-})
     for i in $pkg_list ; do
         grep -Fxq -- "$i" <<<"$exclude_list" || result="$result $i"
     done

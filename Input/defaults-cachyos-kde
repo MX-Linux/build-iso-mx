@@ -1,0 +1,53 @@
+# MX-CachyOS profile (CachyOS repositories, x86-64-v3 CPUs only) using the `kde` Arch template flavour.
+# Use with: ./build-iso --user-default defaults-cachyos-kde
+
+DISTRO_FAMILY="arch"
+
+# Cache settings: pacstrap for bootstrap caching, chroot for chroot caching
+CACHE="pacstrap,chroot"
+
+# ISO identity
+# The flavour is part of the name to give each one its own work directory.
+DISTRO_NAME="MX-CachyOS-KDE"
+DISTRO_VERSION="26.12"
+CODE_NAME="Infinity CachyOS"
+
+# Arch uses x86_64 naming; keep this consistent across templates/iso naming.
+ARCH="x86_64"
+
+# Use `Template/Arch/kde/` for flavour lists/overlays.
+ISO_FLAV="kde"
+THEME="archkde"
+
+MAKE_ISO="xorriso"
+
+# Base packages for pacstrap in Stage 2 (outer build).
+# The CachyOS keyring and mirrorlists have to be there before the first pacman
+# run in the chroot.
+PACSTRAP_PACKAGES="base linux-cachyos linux-firmware archlinux-keyring archiso mkinitcpio-archiso cachyos-keyring cachyos-mirrorlist cachyos-v3-mirrorlist"
+
+REFRESH_BUILD_DIR="1"
+
+PACMAN_CONF="Input/cachyos/pacman.conf"
+PACMAN_MIRRORLIST="Input/cachyos/mirrorlist"
+
+# CachyOS signing key: imported on the build host from the file, and in the
+# target from the cachyos-keyring package.
+PACMAN_EXTRA_KEY="Input/cachyos/cachyos.asc"
+PACMAN_EXTRA_KEY_ID="882DCFE48E2051D48E2562ABF3B607488DB35A47"
+PACMAN_KEYRINGS="archlinux cachyos"
+
+# Keep the caches apart from those of the Arch profiles.
+PACSTRAP_CACHE_ID="cachyos-v3"
+
+K_PKG="linux-cachyos"
+K_HEADERS_PKG="linux-cachyos-headers"
+K_BOOT_IMAGE="vmlinuz-linux-cachyos"
+
+LIVE_USER="demo"
+
+ENABLE_LOCALES="Single"
+LOCALE="en_US.UTF-8"
+TIME_ZONE="America/New_York"
+
+ISO_SHELL="/usr/bin/fish"
