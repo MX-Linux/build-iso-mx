@@ -2283,6 +2283,8 @@ do_stage_4_arch() {
         end_part_strict
     fi
 
+     run_profile_setup
+
      if do_part 18 "Rebuild initramfs (mkinitcpio)"; then
          mkinitcpio -P 2>&1 | tr '\r' '\n'
          end_part_lax
@@ -2410,6 +2412,9 @@ MKINITCPIO
         check_errors_reset
         end_part_strict
     fi
+
+    # Again: the theme brings its own copies of some files.
+    run_profile_setup
 
      if do_part 15 "Generate GRUB configuration"; then
          if command -v grub-mkconfig >/dev/null 2>&1; then
@@ -2697,6 +2702,17 @@ Output
     leave_stage
 }
 
+# PROFILE_SETUP: script of the profile, relative to the build-iso directory, run
+# inside the chroot before the initramfs is built and again after the theme.
+# SCREEN_NAME is the name with spaces, DISTRO_NAME the one for files.
+run_profile_setup() {
+    [[ -n ${PROFILE_SETUP:-} ]] || return 0
+    say "Run $(pq "$PROFILE_SETUP")"
+    bash "$script_dir/$PROFILE_SETUP" \
+        "${SCREEN_NAME:-$DISTRO_NAME}" "$DISTRO_NAME" "$DISTRO_VERSION" "$CODE_NAME" \
+        || error "$(pqw "$PROFILE_SETUP") failed"
+}
+
 apply_theme() {
     export ISO_ARCH
     local theme=${1:-$THEME}
@@ -2825,6 +2841,17 @@ do_stage_5() {
 
     say "Delete $(pq /etc/mtab)"
     $SUDO rm -f "$sqfs_dir"/etc/mtab
+
+    # The keyring holds the private key made during the build: the profile's unit
+    # makes a new one on each machine.
+    if [[ ${FRESH_PACMAN_KEYRING:-} == true ]]; then
+        [[ -e $sqfs_dir/etc/systemd/system/multi-user.target.wants/pacman-keyring-init.service ||
+           -L $sqfs_dir/etc/systemd/system/multi-user.target.wants/pacman-keyring-init.service ]] \
+            || fatal "pacman-keyring-init.service is not enabled: the target would have no keyring"
+        say "Empty $(pq /etc/pacman.d/gnupg)"
+        $SUDO find "${sqfs_dir:?}"/etc/pacman.d/gnupg -mindepth 1 -delete \
+            || fatal "Could not empty the pacman keyring"
+    fi
 
     say "Customize configuration"
     copy_template_dir -o custom-config-files "$sqfs_dir"
@@ -3261,11 +3288,15 @@ MKINITCPIO
     # Process bootloader template variables in grub.cfg
     : "${ISO_LABEL:=${DISTRO_NAME}-Live}"
     say "Fill in bootloader template files"
+    # Titles show SCREEN_NAME, where the profile sets it.
+    local screen_name=${SCREEN_NAME:-$DISTRO_NAME}
+    local full_screen_name=$full_distro_name
+    [[ -n ${SCREEN_NAME:-} ]] && full_screen_name="$SCREEN_NAME ${full_distro_name#"$DISTRO_NAME"-}"
     local bootloader_data=$output_dir/bootloader-data
     cat << Bootloader_Data > "$bootloader_data"
       DISTRO_NAME="$DISTRO_NAME"
    DISTRO_VERSION="$DISTRO_VERSION"
- FULL_DISTRO_NAME="$full_distro_name"
+ FULL_DISTRO_NAME="$full_screen_name"
          ISO_ARCH="$ISO_ARCH"
         CODE_NAME="$CODE_NAME"
              ARCH="$ARCH"
@@ -3278,11 +3309,11 @@ Bootloader_Data
         "$tools"/bootloader-template -i --data="$bootloader_data" "$iso_dir/boot/grub/grub.cfg"
     fi
     if [[ -f "$iso_dir/boot/grub/theme/uefi.txt" ]]; then
-        sed -i "s/%DISTRO%/${DISTRO_NAME}/g" "$iso_dir/boot/grub/theme/uefi.txt"
+        sed -i "s/%DISTRO%/${screen_name}/g" "$iso_dir/boot/grub/theme/uefi.txt"
         sed -i "s/%ASCII_CODE_NAME%/${CODE_NAME}/g" "$iso_dir/boot/grub/theme/uefi.txt"
     fi
     if [[ -f "$iso_dir/boot/grub/theme/bios.txt" ]]; then
-        sed -i "s/%DISTRO%/${DISTRO_NAME}/g" "$iso_dir/boot/grub/theme/bios.txt"
+        sed -i "s/%DISTRO%/${screen_name}/g" "$iso_dir/boot/grub/theme/bios.txt"
         sed -i "s/%ASCII_CODE_NAME%/${CODE_NAME}/g" "$iso_dir/boot/grub/theme/bios.txt"
     fi
     if [[ -f "$iso_dir/boot/grub/theme/help.txt" ]]; then

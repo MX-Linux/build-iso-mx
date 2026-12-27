@@ -8,11 +8,15 @@ CACHE="pacstrap,chroot"
 
 # ISO identity
 # The flavour is part of the version, as in the other respins: with --alpha the
-# ISO is MX-CachyOS-26.12_KDE_x64_ALPHA_<timestamp>.iso.  It also gives each
+# ISO is MX-CachyOS-25.4.1_KDE_x64_ALPHA_<timestamp>.iso.  It also gives each
 # flavour its own work directory.
 DISTRO_NAME="MX-CachyOS"
-DISTRO_VERSION="26.12_KDE"
-CODE_NAME="Infinity CachyOS"
+# The version of MX Linux plus a number of ours.
+DISTRO_VERSION="25.4.1_KDE"
+CODE_NAME="Infinity"
+# Shown on screen, like "MX Linux"; the name with the hyphen is for files.
+SCREEN_NAME="MX CachyOS"
+ISO_LABEL="MX-CachyOS-KDE-Live"
 # Day of the build, shown in the boot menu.
 RELEASE_DATE="$(LC_ALL=C date '+%B %-d, %Y')"
 
@@ -31,6 +35,11 @@ MAKE_ISO="xorriso"
 PACSTRAP_PACKAGES="base linux-cachyos linux-firmware archlinux-keyring archiso mkinitcpio-archiso cachyos-keyring cachyos-mirrorlist cachyos-v3-mirrorlist"
 
 REFRESH_BUILD_DIR="1"
+
+# Name, boot menu, splash and language of the target, and a pacman keyring made
+# on each machine instead of one shipped with the ISO.
+PROFILE_SETUP="Input/cachyos/setup-target.sh"
+FRESH_PACMAN_KEYRING="true"
 
 PACMAN_CONF="Input/cachyos/pacman.conf"
 PACMAN_MIRRORLIST="Input/cachyos/mirrorlist"
