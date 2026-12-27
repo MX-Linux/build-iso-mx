@@ -21,8 +21,13 @@ copy_dir lightdm/ /etc/lightdm/ --create
 
 # Arch's PAM rules let only this group log in automatically. The installer
 # renames the live user in /etc/group too, so an installed system keeps it.
-getent group autologin >/dev/null || groupadd -r autologin
-usermod -a -G autologin "${LIVE_USER:-demo}"
+user=${LIVE_USER:-demo}
+if [ "$PREFIX" ] && [ -z "$DRY_RUN" ]; then
+    warn "With --prefix the user $(pqw "$user") is not added to the group $(pqw autologin)"
+else
+    getent group autologin >/dev/null || echo_run groupadd -r autologin
+    echo_run usermod -a -G autologin "$user"
+fi
 
 # System configuration files
 copy_file rc.local /etc/
@@ -64,21 +69,24 @@ write_desktop_settings() {
     echo '  </property>'
     echo '</channel>'
 }
-write_desktop_settings /usr/share/backgrounds/default25.png \
-    > /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
+desktop_xml=$PREFIX/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
+if [ "$DRY_RUN" ]; then
+    say "Would write:$nc $desktop_xml"
+else
+    write_desktop_settings /usr/share/backgrounds/default25.png > "$desktop_xml"
+fi
 
 # The live user's home was made before this theme.
-user=${LIVE_USER:-demo}
-if [[ -d /home/$user ]]; then
-    cp -rf /etc/skel/.config "/home/$user/"
-    chown -R "$user:$user" "/home/$user/.config"
+home=$PREFIX/home/$user
+if [[ -d $home ]]; then
+    echo_run cp -rf "$PREFIX/etc/skel/.config" "$home/"
+    echo_run chown -R --reference="$home" "$home/.config"
 fi
 
 # System services
 copy_file zramswap.service /etc/systemd/system/
 
 # Enable services
-systemctl enable lightdm 2>&1 | tr '\r' '\n'
-systemctl enable systemd-resolved 2>&1 | tr '\r' '\n'
+echo_run systemctl ${PREFIX:+--root="$PREFIX"} enable lightdm systemd-resolved 2>&1 | tr '\r' '\n'
 
 exit 0
