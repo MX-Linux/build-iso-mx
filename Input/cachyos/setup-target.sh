@@ -124,28 +124,6 @@ if ! grep -q '^NoUpgrade.*etc/lsb-release' /etc/pacman.conf; then
     sed -i '/^\[options\]/a # Ours, not to be replaced by those of the packages.\nNoUpgrade   = etc/lsb-release etc/xdg/kcm-about-distrorc etc/plymouth/plymouthd.conf' /etc/pacman.conf
 fi
 
-# pacman's keyring has a private key that signs what pacman trusts: it must not
-# be the same on every machine.  build-iso empties the keyring at the end, and
-# this unit makes a new one at the first boot.
-cat > /etc/systemd/system/pacman-keyring-init.service <<'END'
-[Unit]
-Description=Create pacman's keyring
-ConditionPathExists=!/etc/pacman.d/gnupg/.keyring-ready
-After=time-sync.target
-Before=archlinux-keyring-wkd-sync.service mx-snapshot-pacman-init.service
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/bin/pacman-key --init
-ExecStart=/usr/bin/pacman-key --populate
-ExecStart=/usr/bin/touch /etc/pacman.d/gnupg/.keyring-ready
-
-[Install]
-WantedBy=multi-user.target
-END
-systemctl enable pacman-keyring-init.service 2>&1
-
 # The agent pacman-key leaves behind would stop the build with a question.
 gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null || true
 

@@ -36,15 +36,13 @@ PACSTRAP_PACKAGES="base linux-cachyos linux-firmware archlinux-keyring archiso m
 
 REFRESH_BUILD_DIR="1"
 
-# Name, boot menu, splash and language of the target, and a pacman keyring made
-# on each machine instead of one shipped with the ISO.
+# Name, boot menu, splash and language of the target.
 PROFILE_SETUP="Input/cachyos/setup-target.sh"
-FRESH_PACMAN_KEYRING="true"
 
 PACMAN_CONF="Input/cachyos/pacman.conf"
 PACMAN_MIRRORLIST="Input/cachyos/mirrorlist"
 
-# CachyOS signing key: imported on the build host from the file, and in the
+# CachyOS signing key: imported in this build's keyring from the file, and in the
 # target from the cachyos-keyring package.
 PACMAN_EXTRA_KEY="Input/cachyos/cachyos.asc"
 PACMAN_EXTRA_KEY_ID="882DCFE48E2051D48E2562ABF3B607488DB35A47"
