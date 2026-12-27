@@ -151,7 +151,7 @@ gsfonts
 gufw
 guvcview
 gvfs
-gxkb
+#gxkb
 hicolor-icon-theme
 iptraf-ng
 lame
