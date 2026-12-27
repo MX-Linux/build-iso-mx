@@ -39,6 +39,15 @@ The first repository that has a package wins (`Input/cachyos/pacman.conf`):
 The kernel is `linux-cachyos`. Package lists, themes and boot menu are those of
 `Template/Arch`, shared with the Arch profiles.
 
+## Installer
+
+Choosing a language in the installer of `mxarch` leaves the time zone alone.
+`Input/cachyos/gazelle-installer-timezone.patch` proposes that of the country
+(Italian: Europe/Rome) for the languages on the ISO; it can still be changed.
+`Tools/build-gazelle-installer.sh <chroot>` builds the package in a throwaway
+Arch chroot and puts it in `Deb/Arch`, where build-iso finds it. Without it the
+ISO has the unchanged installer.
+
 ## Open points
 
 - Xfce: `mx-usb-unmounter` and `xfce4-datetime-plugin` are in none of these
