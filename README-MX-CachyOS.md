@@ -3,8 +3,8 @@
 MX on CachyOS: the Arch profile of build-iso with the CachyOS repositories in
 front of Arch's own. Needs a CPU with x86-64-v3 (AVX2), to build and to run.
 
-**State:** package lists checked with pacman, no ISO built yet. KDE comes first,
-Xfce is prepared but not tested.
+**State:** the KDE ISO builds (3.5 GB, about 40 minutes); not started on a machine
+yet. Xfce is prepared but not built.
 
 ## Build
 
@@ -12,7 +12,7 @@ On a minimal Debian 13 (trixie) with about 50 GB free:
 
 ```
 sudo ./Tools/prepare-build-host-trixie.sh --cachyos --no-sign
-sudo ./build-iso --user-default defaults-cachyos-kde
+sudo ./build-iso -a --alpha --user-default defaults-cachyos-kde
 ```
 
 ## Where packages come from

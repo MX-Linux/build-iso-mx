@@ -7,10 +7,14 @@ DISTRO_FAMILY="arch"
 CACHE="pacstrap,chroot"
 
 # ISO identity
-# The flavour is part of the name to give each one its own work directory.
-DISTRO_NAME="MX-CachyOS-KDE"
-DISTRO_VERSION="26.12"
+# The flavour is part of the version, as in the other respins: with --alpha the
+# ISO is MX-CachyOS-26.12_KDE_x64_ALPHA_<timestamp>.iso.  It also gives each
+# flavour its own work directory.
+DISTRO_NAME="MX-CachyOS"
+DISTRO_VERSION="26.12_KDE"
 CODE_NAME="Infinity CachyOS"
+# Day of the build, shown in the boot menu.
+RELEASE_DATE="$(LC_ALL=C date '+%B %-d, %Y')"
 
 # Arch uses x86_64 naming; keep this consistent across templates/iso naming.
 ARCH="x86_64"
