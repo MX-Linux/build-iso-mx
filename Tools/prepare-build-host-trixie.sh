@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# prepare-build-host.sh - v4 (2026-09-15)
+# prepare-build-host.sh - v5 (2026-12-27)
 #
 # Prepare a MINIMAL, HEADLESS Debian 13 "trixie" host (accessed over SSH) to
 # run MX's build-iso, e.g. for the mxlxqt flavour:
@@ -33,6 +33,13 @@
 #   to survive SSH. They are checked separately from build-iso's own
 #   requirements: missing ones warn, they do not abort.
 #
+# NEW IN v5: --cachyos, for the MX-CachyOS profiles (Input/defaults-cachyos-*).
+#   Adds pacman, pacstrap and the Arch keyring, and checks that the CPU can run
+#   x86-64-v3 programs: the build runs them in the chroot, so a CPU (or a VM
+#   that hides AVX2) without them cannot build these ISOs at all. The same
+#   packages serve the plain Arch profiles (Input/defaults-arch-*).
+#   build-iso itself sets up pacman's keys at the first build.
+#
 # USAGE:
 #   sudo ./prepare-build-host.sh                  # install + verify + caches
 #   sudo ./prepare-build-host.sh --check          # verify only, install nothing
@@ -43,6 +50,7 @@
 #   sudo ./prepare-build-host.sh --no-sign        # SIGN_FILES="false"
 #   sudo ./prepare-build-host.sh --sign-key="MX builder <me@example.org>"
 #                                                 # root signing key, no passphrase
+#   sudo ./prepare-build-host.sh --cachyos        # also for MX-CachyOS (and Arch)
 #
 
 set -Eeuo pipefail
@@ -53,6 +61,7 @@ PROXY_MODE=false
 PROXY_URL=""
 NO_SIGN=false
 SIGN_KEY=""
+CACHYOS=false
 BUILD_DIR="$PWD"
 
 for arg in "$@"; do
@@ -63,7 +72,8 @@ for arg in "$@"; do
         --proxy=*)    PROXY_MODE=true; PROXY_URL="${arg#*=}" ;;
         --no-sign)    NO_SIGN=true ;;
         --sign-key=*) SIGN_KEY="${arg#*=}" ;;
-        --help|-h)    sed -n '2,30p' "$0"; exit 0 ;;
+        --cachyos)    CACHYOS=true ;;
+        --help|-h)    sed -n '2,/^$/p' "$0"; exit 0 ;;
         /*)           REMASTER_TARGET="$arg" ;;
         *)            ;;
     esac
@@ -101,6 +111,16 @@ if command -v systemd-detect-virt >/dev/null 2>&1; then
     esac
 fi
 
+# MX-CachyOS installs x86-64-v3 packages and runs them in the chroot.
+if $CACHYOS; then
+    if /lib64/ld-linux-x86-64.so.2 --help 2>/dev/null | grep 'x86-64-v3 (supported' >/dev/null; then
+        ok "CPU runs x86-64-v3 programs"
+    else
+        warn "this CPU does not offer x86-64-v3 (AVX2 and others)."
+        die "MX-CachyOS cannot be built here. In a VM, pass the host CPU through."
+    fi
+fi
+
 # ---------------------------------------------------------------------------
 # 2. Packages
 # ---------------------------------------------------------------------------
@@ -136,6 +156,15 @@ PACKAGES=(
 # Only when a local caching proxy was requested.
 [ "$PROXY_MODE" = true ] && [ -z "$PROXY_URL" ] && PACKAGES+=(apt-cacher-ng)
 
+# pacstrap and pacman, for the MX-CachyOS and Arch profiles.
+$CACHYOS && PACKAGES+=(
+    arch-install-scripts    # pacstrap
+    pacman-package-manager  # pacman, pacman-key
+    makepkg                 # pacman-key needs its library
+    archlinux-keyring       # keys of the Arch packagers
+    curl                    # fetches the MX Arch signing key
+)
+
 if $CHECK_ONLY; then
     log "Skipping installation (--check)"
 else
@@ -157,6 +186,8 @@ REQUIRED_PROGS=(
     iconv unbuffer debootstrap apt-get dpkg grub-mkrescue xorriso unshare
     mount umount find mktemp mkfs.vfat mcopy mformat gpg
 )
+# From build-iso: require_arch_host_tools
+$CACHYOS && REQUIRED_PROGS+=(pacstrap pacman pacman-key makepkg curl)
 
 log "Required programs"
 missing=()
@@ -219,16 +250,48 @@ $(find "$REMASTER/deb-cache/archives" -maxdepth 1 -name '*.deb' 2>/dev/null | wc
     printf '   note   : stage snapshots (debootstrap, chroot) expire after\n'
     printf '            CACHE_EXPIRE days - both set in Input/defaults-system\n'
 
+    want_gb=30 want_msg="30-40 GB"
+    if $CACHYOS; then
+        pacman_cache=$REMASTER/pacman-cache/cachyos-v3
+        mkdir -p "$pacman_cache"
+        ok "pacman cache: $pacman_cache ($(human "$pacman_cache"))"
+        want_gb=50 want_msg="about 50 GB"
+    fi
+
     avail_kb=$(df -Pk "$REMASTER" | awk 'NR==2{print $4}')
     avail_gb=$(( avail_kb / 1024 / 1024 ))
-    if [ "$avail_gb" -lt 30 ]; then
-        warn "only ${avail_gb} GB free on $REMASTER - a full build wants 30-40 GB"
+    if [ "$avail_gb" -lt "$want_gb" ]; then
+        warn "only ${avail_gb} GB free on $REMASTER - a full build wants $want_msg"
     else
         ok "${avail_gb} GB free on $REMASTER"
     fi
 else
     warn "build-iso not found in $BUILD_DIR - run this script from the build tree,"
     warn "or pass the Remaster path with --remaster /path"
+fi
+
+# ---------------------------------------------------------------------------
+# 4b. MX-CachyOS: profiles and repositories
+# ---------------------------------------------------------------------------
+if $CACHYOS; then
+    log "MX-CachyOS"
+    if [ -r "$BUILD_DIR/Input/defaults-cachyos-kde" ]; then
+        ok "profiles found in Input/"
+    else
+        warn "no Input/defaults-cachyos-kde in $BUILD_DIR: wrong tree or branch?"
+    fi
+    if command -v curl >/dev/null 2>&1; then
+        for url in \
+            https://cdn77.cachyos.org/repo/x86_64_v3/cachyos-v3/cachyos-v3.db \
+            https://geo.mirror.pkgbuild.com/core/os/x86_64/core.db \
+            https://arch.mxrepo.com/os/x86_64/mxarch.db; do
+            if curl -fsSIL --max-time 15 -o /dev/null "$url"; then
+                ok "reachable: ${url%/*}"
+            else
+                warn "not reachable: $url"
+            fi
+        done
+    fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -331,6 +394,14 @@ Host ready.
 Build (from the build tree, as root):
   sudo ./build-iso --user-default defaults-lxqt        # systemd
   sudo ./build-iso --user-default defaults-lxqt-sysv   # sysVinit
+EOF
+if $CACHYOS; then
+    cat <<'EOF'
+  sudo ./build-iso --user-default defaults-cachyos-kde   # MX-CachyOS KDE
+  sudo ./build-iso --user-default defaults-cachyos-xfce  # MX-CachyOS Xfce
+EOF
+fi
+cat <<'EOF'
 
 Over SSH, always run it inside tmux: a build takes hours and a dropped
 connection would kill it mid-chroot, leaving bind mounts behind.

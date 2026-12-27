@@ -1,0 +1,7 @@
+# Used by pacstrap on the build host only.  The target gets this file from the
+# cachyos-v3-mirrorlist package.  The CDN comes last: it answers 404 to Debian's
+# pacman for file names with a plus sign.
+Server = https://us.cachyos.org/repo/$arch_v3/$repo
+Server = https://no.mirror.cx/cachyos/repo/$arch_v3/$repo
+Server = https://nl.mirror.cx/cachyos/repo/$arch_v3/$repo
+Server = https://cdn77.cachyos.org/repo/$arch_v3/$repo

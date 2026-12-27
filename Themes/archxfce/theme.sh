@@ -16,9 +16,13 @@ copy_dir extra/ /usr/share/fonts/extra --create
 # GRUB configuration for installed system
 copy_file grub /etc/default
 
-# Display manager defaults (only used if LightDM is installed).
-copy_file lightdm.conf             /etc/lightdm/ --create
-copy_file lightdm-gtk-greeter.conf /etc/lightdm/ --create
+# Display manager: Arch's LightDM, not Debian's, so not the files of the mx theme.
+copy_dir lightdm/ /etc/lightdm/ --create
+
+# Arch's PAM rules let only this group log in automatically. The installer
+# renames the live user in /etc/group too, so an installed system keeps it.
+getent group autologin >/dev/null || groupadd -r autologin
+usermod -a -G autologin "${LIVE_USER:-demo}"
 
 # System configuration files
 copy_file rc.local /etc/
@@ -32,12 +36,49 @@ copy_file ufw.conf       /etc/ufw/      --create
 
 # Default live-user autostarts and Xfce settings.
 copy_file magnus-autostart.desktop  /etc/skel/.config/autostart/ --create
-copy_file xfce4-desktop.xml /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/ --create
+# Panel, windows and icons as in MX's desktop-defaults-mx-xfce-desktop, which has
+# no package for Arch, with themes that Arch does have.
+copy_dir skel-config/ /etc/skel/.config/ --create
+copy_dir panel/       /etc/xdg/xfce4/panel/ --create
+
+# Wallpaper of MX. Xfce keeps it per monitor, under the name of the connector.
+write_desktop_settings() {
+    local wallpaper=$1 connector
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<channel name="xfce4-desktop" version="1.0">'
+    echo '  <property name="backdrop" type="empty">'
+    echo '    <property name="screen0" type="empty">'
+    for connector in eDP-1 eDP-2 LVDS-1 DP-1 DP-2 DP-3 DP-4 HDMI-1 HDMI-2 DVI-D-1 DVI-I-1 VGA-1 \
+        eDP eDP1 DP1 DP2 HDMI1 HDMI2 VGA1 HDMI-A-0 HDMI-A-1 DisplayPort-0 DisplayPort-1 \
+        Virtual-1 Virtual-2 Virtual1 Virtual2 0; do
+        echo "      <property name=\"monitor$connector\" type=\"empty\">"
+        echo '        <property name="workspace0" type="empty">'
+        echo '          <property name="image-style" type="int" value="5"/>'
+        echo "          <property name=\"last-image\" type=\"string\" value=\"$wallpaper\"/>"
+        echo '        </property>'
+        echo '      </property>'
+    done
+    echo '    </property>'
+    echo '    <property name="single-workspace-mode" type="bool" value="true"/>'
+    echo '    <property name="single-workspace-number" type="int" value="0"/>'
+    echo '  </property>'
+    echo '</channel>'
+}
+write_desktop_settings /usr/share/backgrounds/default25.png \
+    > /etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
+
+# The live user's home was made before this theme.
+user=${LIVE_USER:-demo}
+if [[ -d /home/$user ]]; then
+    cp -rf /etc/skel/.config "/home/$user/"
+    chown -R "$user:$user" "/home/$user/.config"
+fi
 
 # System services
 copy_file zramswap.service /etc/systemd/system/
 
 # Enable services
+systemctl enable lightdm 2>&1 | tr '\r' '\n'
 systemctl enable systemd-resolved 2>&1 | tr '\r' '\n'
 
 exit 0

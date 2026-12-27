@@ -567,7 +567,9 @@ main() {
         local chroot_cache_opts="chroot $work_name $sqfs_dir"
         local deboot_cache_opts
         if [[ ${DISTRO_FAMILY:-debian} = arch ]]; then
-            deboot_cache_opts="pacstrap $ARCH $sqfs_dir"
+            # PACSTRAP_CACHE_ID keeps profiles that bootstrap from other
+            # repositories away from the plain Arch cache.
+            deboot_cache_opts="pacstrap ${PACSTRAP_CACHE_ID:-$ARCH} $sqfs_dir"
         fi
 
         # Select template root for all stages (not just Stage 0).
@@ -988,7 +990,7 @@ do_stage_2() {
         : "${PACMAN_MIRRORLIST:=Input/arch/mirrorlist}"
         pacman_conf_src=$script_dir/${PACMAN_CONF#./}
         mirror_src=$script_dir/${PACMAN_MIRRORLIST#./}
-        if ! is_arch_host; then
+        if ! use_host_pacman_conf; then
             [[ -r "$pacman_conf_src" ]] || fatal "Missing PACMAN_CONF: $(pqw "$PACMAN_CONF")"
             [[ -r "$mirror_src" ]] || fatal "Missing PACMAN_MIRRORLIST: $(pqw "$PACMAN_MIRRORLIST")"
         fi
@@ -1006,39 +1008,39 @@ do_stage_2() {
             # shellcheck disable=SC2086
             say "pacstrap to $(pq "$sqfs_dir") with: $(pq $PACSTRAP_PACKAGES)"
 
-            if is_arch_host; then
+            local pacman_work=$work_dir/pacman
+            local pacman_conf=$pacman_work/pacman.conf
+            $SUDO mkdir -p "$pacman_work"
+            create_build_keyring || fatal "Could not create the pacman keyring of this build"
+
+            if use_host_pacman_conf; then
                 # On Arch host, use native pacman configuration
                 say "Using host pacman configuration (Arch Linux)"
+                $SUDO cp /etc/pacman.conf "$pacman_conf"
+                set_pacman_gpgdir "$pacman_conf" "$BUILD_GPGDIR"
                 import_mxarch_key
                 # shellcheck disable=SC2086
-                $SUDO pacstrap -c -G -M "$sqfs_dir" $PACSTRAP_PACKAGES 2>&1 | tr '\r' '\n'
+                $SUDO pacstrap -C "$pacman_conf" -c -G -M "$sqfs_dir" $PACSTRAP_PACKAGES 2>&1 | tr '\r' '\n'
                 local pacstrap_ret=${PIPESTATUS[0]}
                 (( pacstrap_ret == 0 )) || fatal "pacstrap failed"
             else
-                # On Debian/MX host, provide dedicated config + mirrors
-                local pacman_work=$work_dir/pacman
-                $SUDO mkdir -p "$pacman_work"
-                local pacman_conf=$pacman_work/pacman.conf
+                # On Debian/MX host (or for a profile with its own
+                # repositories), provide dedicated config + mirrors
                 local mirrorlist=$pacman_work/mirrorlist
                 $SUDO cp "$mirror_src" "$mirrorlist"
                 $SUDO cp "$pacman_conf_src" "$pacman_conf"
                 $SUDO sed -i "s|^Include = /etc/pacman.d/mirrorlist$|Include = $mirrorlist|" "$pacman_conf"
+                stage_extra_mirrorlists "$pacman_conf_src" "$pacman_conf" "$pacman_work"
 
-                # Ensure the host keyring exists for signature verification.
-                if [[ ! -d /etc/pacman.d/gnupg ]] || [[ -z $(ls -A /etc/pacman.d/gnupg 2>/dev/null) ]]; then
-                    require_programs_fatal pacman-key makepkg
-                    if ! ensure_archlinux_keyring_layout; then
-                        fatal "Missing Arch keyring file. On Debian/MX try: sudo apt install archlinux-keyring"
-                    fi
-                    say "Initialize host pacman keyring"
-                    $SUDO bash -o pipefail -c "pacman-key --init 2>&1 | tr '\r' '\n'"
-                    $SUDO bash -o pipefail -c "pacman-key --populate archlinux 2>&1 | tr '\r' '\n'"
-                fi
+                set_pacman_gpgdir "$pacman_conf" "$BUILD_GPGDIR"
 
                 # pacstrap verifies the synced databases (the [mxarch] one
-                # included) with the host keyring, so the MX Arch key has to be
+                # included) with this build's keyring, so the MX Arch key has to be
                 # trusted here too -- the in-chroot import happens much later.
                 import_mxarch_key
+                import_profile_key || fatal "Could not trust the repository key $(pqw "$PACMAN_EXTRA_KEY")"
+                refresh_build_keyring "$pacman_conf" "$pacman_work" \
+                    || warn "Could not update the Arch signing keys; going on with those of this host"
 
                 # shellcheck disable=SC2086
                 pacstrap_with_keyring_retry "$pacman_conf" "$sqfs_dir" $PACSTRAP_PACKAGES
@@ -1046,6 +1048,7 @@ do_stage_2() {
                 (( pacstrap_ret == 0 )) || fatal "pacstrap failed"
             fi
 
+            remove_build_keyring
             end_timer "run pacstrap"
             check_errors_lax
             umount_chroot
@@ -1072,6 +1075,7 @@ do_stage_2() {
         if ! $SUDO grep -q '^\[extra\]' "$sqfs_dir/etc/pacman.conf"; then
             fatal "Target pacman.conf is missing repository sections (e.g. [extra]). Check $(pqw "$PACMAN_CONF")"
         fi
+        check_target_mirrorlists "$sqfs_dir"
 
         # Avoid mkinitcpio warnings about missing vconsole config in minimal installs.
         if [[ ! -e "$sqfs_dir/etc/vconsole.conf" ]]; then
@@ -2098,7 +2102,8 @@ do_stage_4_arch() {
         pacman-key --init 2>&1 | tr '\r' '\n'
         ret=${PIPESTATUS[0]}
         (( ret == 0 )) || error "pacman-key --init failed"
-        pacman-key --populate archlinux 2>&1 | tr '\r' '\n'
+        # shellcheck disable=SC2086
+        pacman-key --populate ${PACMAN_KEYRINGS:-archlinux} 2>&1 | tr '\r' '\n'
         ret=${PIPESTATUS[0]}
         (( ret == 0 )) || error "pacman-key --populate failed"
         # Trust the MX Arch repository's signing key. It is not part of
@@ -2128,6 +2133,14 @@ do_stage_4_arch() {
                             -e "s/^#\\s*(${locale_re}[[:space:]]+.*)/\\1/" /etc/locale.gen;;
                 *) error "Bad ENABLE_LOCALES: $ENABLE_LOCALES" ;;
             esac
+            # EXTRA_LOCALES: more locales to build, whatever ENABLE_LOCALES says.
+            # The installer offers only those that exist (locale -a).
+            local extra_locale
+            for extra_locale in ${EXTRA_LOCALES:-}; do
+                sed -i -r "s/^#\\s*(${extra_locale//./\\.}[[:space:]]+.*)/\\1/" /etc/locale.gen
+                grep -q "^${extra_locale//./\\.}[[:space:]]" /etc/locale.gen \
+                    || error "Locale $(pqw "$extra_locale") not found in /etc/locale.gen"
+            done
             locale-gen
             local normalized_locale
             normalized_locale=$(echo "$LOCALE" | tr '[:upper:]' '[:lower:]')
@@ -2291,6 +2304,8 @@ do_stage_4_arch() {
         end_part_strict
     fi
 
+     run_profile_setup
+
      if do_part 18 "Rebuild initramfs (mkinitcpio)"; then
          mkinitcpio -P 2>&1 | tr '\r' '\n'
          end_part_lax
@@ -2418,6 +2433,9 @@ MKINITCPIO
         check_errors_reset
         end_part_strict
     fi
+
+    # Again: the theme brings its own copies of some files.
+    run_profile_setup
 
      if do_part 15 "Generate GRUB configuration"; then
          if command -v grub-mkconfig >/dev/null 2>&1; then
@@ -2703,6 +2721,17 @@ Output
 
     rm -f "$partial_file"
     leave_stage
+}
+
+# PROFILE_SETUP: script of the profile, relative to the build-iso directory, run
+# inside the chroot before the initramfs is built and again after the theme.
+# SCREEN_NAME is the name with spaces, DISTRO_NAME the one for files.
+run_profile_setup() {
+    [[ -n ${PROFILE_SETUP:-} ]] || return 0
+    say "Run $(pq "$PROFILE_SETUP")"
+    bash "$script_dir/$PROFILE_SETUP" \
+        "${SCREEN_NAME:-$DISTRO_NAME}" "$DISTRO_NAME" "$DISTRO_VERSION" "$CODE_NAME" \
+        || error "$(pqw "$PROFILE_SETUP") failed"
 }
 
 apply_theme() {
@@ -3289,11 +3318,15 @@ do_stage_6_arch() {
     # Process bootloader template variables in grub.cfg
     : "${ISO_LABEL:=${DISTRO_NAME}-Live}"
     say "Fill in bootloader template files"
+    # Titles show SCREEN_NAME, where the profile sets it.
+    local screen_name=${SCREEN_NAME:-$DISTRO_NAME}
+    local full_screen_name=$full_distro_name
+    [[ -n ${SCREEN_NAME:-} ]] && full_screen_name="$SCREEN_NAME ${full_distro_name#"$DISTRO_NAME"-}"
     local bootloader_data=$output_dir/bootloader-data
     cat << Bootloader_Data > "$bootloader_data"
       DISTRO_NAME="$DISTRO_NAME"
    DISTRO_VERSION="$DISTRO_VERSION"
- FULL_DISTRO_NAME="$full_distro_name"
+ FULL_DISTRO_NAME="$full_screen_name"
          ISO_ARCH="$ISO_ARCH"
         CODE_NAME="$CODE_NAME"
              ARCH="$ARCH"
@@ -3306,11 +3339,11 @@ Bootloader_Data
         "$tools"/bootloader-template -i --data="$bootloader_data" "$iso_dir/boot/grub/grub.cfg"
     fi
     if [[ -f "$iso_dir/boot/grub/theme/uefi.txt" ]]; then
-        sed -i "s/%DISTRO%/${DISTRO_NAME}/g" "$iso_dir/boot/grub/theme/uefi.txt"
+        sed -i "s/%DISTRO%/${screen_name}/g" "$iso_dir/boot/grub/theme/uefi.txt"
         sed -i "s/%ASCII_CODE_NAME%/${CODE_NAME}/g" "$iso_dir/boot/grub/theme/uefi.txt"
     fi
     if [[ -f "$iso_dir/boot/grub/theme/bios.txt" ]]; then
-        sed -i "s/%DISTRO%/${DISTRO_NAME}/g" "$iso_dir/boot/grub/theme/bios.txt"
+        sed -i "s/%DISTRO%/${screen_name}/g" "$iso_dir/boot/grub/theme/bios.txt"
         sed -i "s/%ASCII_CODE_NAME%/${CODE_NAME}/g" "$iso_dir/boot/grub/theme/bios.txt"
     fi
     if [[ -f "$iso_dir/boot/grub/theme/help.txt" ]]; then
@@ -5201,6 +5234,10 @@ mount_deb_cache() {
 #------------------------------------------------------------------------------
 mount_pacman_cache() {
     local pacman_dir=$sqfs_dir/var/cache/pacman/pkg
+    # Rebuilt packages can share a file name with Arch's own; a shared cache
+    # would then hand pacman a file with the wrong checksum.
+    [[ -n ${PACSTRAP_CACHE_ID:-} ]] \
+        && local pacman_cache_dir="$remaster_dir/pacman-cache/$PACSTRAP_CACHE_ID"
     mkdir -p "$pacman_cache_dir"
     $SUDO find "$pacman_cache_dir" -maxdepth 1 -type f \( -name '*.part' -o -name '*.lck' \) -delete 2>/dev/null || true
     bind_mount "$pacman_cache_dir" "$pacman_dir"
@@ -6313,6 +6350,8 @@ on_exit() {
 
     [[ -n $exit_file ]] && rm -f "$exit_file"
 
+    remove_build_keyring
+
     #kill_children
     clear_pids
 
@@ -6407,7 +6446,7 @@ require_arch_host_tools() {
             hint=" For pacstrap try: sudo apt install arch-install-scripts"
         fi
         if [[ $missing =~ (^|[[:space:]])pacman($|[[:space:]]) ]]; then
-            hint="${hint:+$hint; }For pacman try: sudo apt install pacman-package-manager && sudo pacman-key --refresh-keys"
+            hint="${hint:+$hint; }For pacman try: sudo apt install pacman-package-manager"
         fi
         if [[ $missing =~ (^|[[:space:]])pacman-key($|[[:space:]]) ]]; then
             hint="${hint:+$hint; }For pacman-key try: sudo apt install pacman-package-manager"
@@ -6476,22 +6515,153 @@ require_fedora_host_tools() {
     fatal "Missing these required programs: $(pqw "$missing").${hint:+ $hint}"
 }
 
-ensure_archlinux_keyring_layout() {
-    # On Arch, keyrings live under /usr/share/pacman/keyrings.
-    # On Debian/MX, archlinux-keyring installs under /usr/share/keyrings.
-    local deb_keyrings=/usr/share/keyrings
-    local arch_keyrings=/usr/share/pacman/keyrings
-
-    [[ -r "$arch_keyrings/archlinux.gpg" ]] && return 0
-    [[ -r "$deb_keyrings/archlinux.gpg" ]] || return 1
-
-    $SUDO mkdir -p "$arch_keyrings"
-    for f in archlinux.gpg archlinux-trusted archlinux-revoked; do
-        if [[ -e "$deb_keyrings/$f" ]] && [[ ! -e "$arch_keyrings/$f" ]]; then
-            $SUDO ln -s "$deb_keyrings/$f" "$arch_keyrings/$f" 2>/dev/null || $SUDO cp -a "$deb_keyrings/$f" "$arch_keyrings/$f"
-        fi
+#------------------------------------------------------------------------------
+# archlinux_keyrings_dir
+# Print the directory with the packaged Arch keys: /usr/share/pacman/keyrings on
+# Arch, /usr/share/keyrings on Debian/MX.
+#------------------------------------------------------------------------------
+archlinux_keyrings_dir() {
+    local dir
+    for dir in /usr/share/pacman/keyrings /usr/share/keyrings; do
+        [[ -r $dir/archlinux.gpg ]] && echo "$dir" && return 0
     done
-    [[ -r "$arch_keyrings/archlinux.gpg" ]]
+    return 1
+}
+
+#------------------------------------------------------------------------------
+# create_build_keyring
+# Create a pacman keyring for the bootstrap alone and set BUILD_GPGDIR to it.
+# The keys trusted here never reach the keyring of the host, which matters most
+# when the host is itself an Arch system.  It is a temporary directory because
+# the path of a gpg-agent socket can not be long; on_exit removes it as well.
+#------------------------------------------------------------------------------
+create_build_keyring() {
+    require_programs_fatal pacman-key makepkg
+    remove_build_keyring
+    BUILD_KEYRINGS_DIR=$(archlinux_keyrings_dir) \
+        || fatal "Missing Arch keyring file. On Debian/MX try: sudo apt install archlinux-keyring"
+    BUILD_GPGDIR=$($SUDO mktemp -d /tmp/build-iso-keyring.XXXXXX) || return 1
+
+    # An Arch host may have repositories, and their keys, besides Arch's own.
+    local names=archlinux
+    use_host_pacman_conf && names=
+
+    say "Create a pacman keyring for this build in $(pq "$BUILD_GPGDIR")"
+    pacman_key --init 2>&1 | tr '\r' '\n'
+    (( PIPESTATUS[0] == 0 )) || return 1
+    # shellcheck disable=SC2086
+    pacman_key --populate-from "$BUILD_KEYRINGS_DIR" --populate $names 2>&1 | tr '\r' '\n'
+    (( PIPESTATUS[0] == 0 ))
+}
+
+# Never take these from the environment: the directory is deleted at the end.
+unset BUILD_GPGDIR BUILD_KEYRINGS_DIR
+
+# Also stops the gpg-agent that works in the keyring.
+remove_build_keyring() {
+    [[ -n ${BUILD_GPGDIR:-} ]] || return 0
+    $SUDO gpgconf --homedir "$BUILD_GPGDIR" --kill all &>/dev/null
+    $SUDO rm -rf "${BUILD_GPGDIR:?}"
+    unset BUILD_GPGDIR BUILD_KEYRINGS_DIR
+}
+
+# pacman-key on the keyring of this build, or in the chroot, where BUILD_GPGDIR
+# is not set, on the target's own.
+pacman_key() {
+    $SUDO pacman-key ${BUILD_GPGDIR:+--gpgdir "$BUILD_GPGDIR"} "$@"
+}
+
+# set_pacman_gpgdir <pacman.conf> <directory>
+set_pacman_gpgdir() {
+    $SUDO sed -i -e '/^[[:space:]]*GPGDir[[:space:]]*=/d' \
+        -e "s|^\[options\].*|&\nGPGDir = $2|" "$1"
+    $SUDO grep -Fxq "GPGDir = $2" "$1" || fatal "No [options] section in $(pqw "$1")"
+}
+
+#------------------------------------------------------------------------------
+# use_host_pacman_conf
+# True when pacstrap can run with the host's own pacman configuration: an Arch
+# host, and a profile that does not bring repositories of its own.
+#------------------------------------------------------------------------------
+use_host_pacman_conf() {
+    [[ -z ${PACMAN_EXTRA_KEY:-} ]] && is_arch_host
+}
+
+#------------------------------------------------------------------------------
+# stage_extra_mirrorlists <conf source> <conf copy> <work dir>
+# Copy every other mirrorlist named by an Include line from beside the source
+# configuration to the work directory, and point the copy there.  In the target
+# these files come from the distribution's own mirrorlist packages.
+#------------------------------------------------------------------------------
+stage_extra_mirrorlists() {
+    local conf_src=$1 conf=$2 dest=$3 name
+    while read -r name; do
+        [[ $name == mirrorlist ]] && continue
+        [[ -r "$(dirname "$conf_src")/$name" ]] \
+            || fatal "Missing mirrorlist $(pqw "$name") beside $(pqw "$conf_src")"
+        $SUDO cp "$(dirname "$conf_src")/$name" "$dest/$name"
+        $SUDO sed -i "s|^Include = /etc/pacman.d/$name\$|Include = $dest/$name|" "$conf"
+    done < <(sed -n 's|^Include = /etc/pacman\.d/||p' "$conf_src" | sort -u)
+}
+
+#------------------------------------------------------------------------------
+# check_target_mirrorlists <root dir>
+# Every mirrorlist the target's pacman.conf includes must exist, or the first
+# pacman run in the chroot fails.
+#------------------------------------------------------------------------------
+check_target_mirrorlists() {
+    local root=$1 file
+    while read -r file; do
+        $SUDO test -s "$root$file" \
+            || fatal "Target lacks $(pqw "$file"). Is its mirrorlist package in PACSTRAP_PACKAGES?"
+    done < <($SUDO sed -n 's|^Include = ||p' "$root/etc/pacman.conf" | sort -u)
+}
+
+#------------------------------------------------------------------------------
+# import_profile_key
+# Trust, in this build's keyring, the signing key of a profile's repositories.
+# PACMAN_EXTRA_KEY is a key file in this tree and PACMAN_EXTRA_KEY_ID its full
+# fingerprint.  The target gets the key from its keyring package instead, see
+# PACMAN_KEYRINGS.  Nothing to do for profiles that do not set it.
+#------------------------------------------------------------------------------
+import_profile_key() {
+    [[ -n ${PACMAN_EXTRA_KEY:-} ]] || return 0
+    local key_file=$script_dir/${PACMAN_EXTRA_KEY#./}
+    [[ -r $key_file && -n ${PACMAN_EXTRA_KEY_ID:-} ]] || return 1
+
+    if ! pacman_key --list-keys "$PACMAN_EXTRA_KEY_ID" &>/dev/null; then
+        say "Import the repository signing key $(pq "$PACMAN_EXTRA_KEY_ID")"
+        pacman_key --add "$key_file" 2>&1 | tr '\r' '\n'
+        (( PIPESTATUS[0] == 0 )) || return 1
+    fi
+    # Signing again is harmless and repairs an import that stopped half way.
+    # This also fails if the file does not hold the expected fingerprint.
+    pacman_key --lsign-key "$PACMAN_EXTRA_KEY_ID" 2>&1 | tr '\r' '\n'
+    (( PIPESTATUS[0] == 0 ))
+}
+
+#------------------------------------------------------------------------------
+# refresh_build_keyring <pacman.conf> <work dir>
+# Debian's archlinux-keyring lags behind Arch, whose packagers then show up as
+# "unknown trust" and stop pacstrap.  Take the current one from the profile's
+# repositories: pacman checks its signature against the keys trusted so far,
+# which include the profile's own.  Only for profiles with PACMAN_EXTRA_KEY.
+#------------------------------------------------------------------------------
+refresh_build_keyring() {
+    [[ -n ${PACMAN_EXTRA_KEY:-} ]] || return 0
+    local conf=$1 dir=$2/keyring pkg
+    say "Update the Arch signing keys of this build"
+    $SUDO rm -rf "${dir:?}"
+    $SUDO mkdir -p "$dir"/{db,cache,files} || return 1
+    $SUDO pacman --config "$conf" --dbpath "$dir/db" --cachedir "$dir/cache" \
+        --noconfirm --noprogressbar -Sywdd archlinux-keyring 2>&1 | tr '\r' '\n'
+    (( PIPESTATUS[0] == 0 )) || return 1
+    pkg=$(find "$dir/cache" -name 'archlinux-keyring-*.pkg.tar.*' ! -name '*.sig' | head -n1)
+    [[ -n $pkg ]] || return 1
+    $SUDO tar --zstd -xf "$pkg" -C "$dir/files" usr/share/pacman/keyrings || return 1
+    BUILD_KEYRINGS_DIR=$dir/files/usr/share/pacman/keyrings
+    pacman_key --populate-from "$BUILD_KEYRINGS_DIR" --populate archlinux 2>&1 | tr '\r' '\n'
+    (( PIPESTATUS[0] == 0 ))
 }
 
 #------------------------------------------------------------------------------
@@ -6500,8 +6670,8 @@ ensure_archlinux_keyring_layout() {
 # part of archlinux-keyring, so every pacman run that syncs the [mxarch]
 # repository database fails with `key "<id>" is unknown` (pacman then tries, and
 # also fails, to look the key up on a keyserver) until the key is added and
-# locally signed.  Called on the host as well as inside the chroot because
-# pacstrap verifies the synced databases against the *host* keyring.
+# locally signed.  Called for this build's keyring, which pacstrap verifies the
+# synced databases against, as well as inside the chroot for the target's.
 # Idempotent: skipped once the key is already in the keyring.
 #------------------------------------------------------------------------------
 import_mxarch_key() {
@@ -6509,7 +6679,7 @@ import_mxarch_key() {
     : "${MXARCH_KEY_ID:=442D90008FE173AE}"
     : "${MXARCH_KEY_URL:=https://arch.mxrepo.com/os/x86_64/mxarch.key}"
 
-    $SUDO pacman-key --list-keys "$MXARCH_KEY_ID" &>/dev/null && return 0
+    pacman_key --list-keys "$MXARCH_KEY_ID" &>/dev/null && return 0
 
     say "Import the MX Arch repository signing key"
     key_file=$(mktemp) || fatal "Could not create a temp file for the MX Arch key"
@@ -6519,14 +6689,14 @@ import_mxarch_key() {
         return 1
     fi
 
-    $SUDO pacman-key --add "$key_file" 2>&1 | tr '\r' '\n'
+    pacman_key --add "$key_file" 2>&1 | tr '\r' '\n'
     if (( ${PIPESTATUS[0]} != 0 )); then
         rm -f "$key_file"
         error "pacman-key --add failed for the MX Arch key"
         return 1
     fi
 
-    $SUDO pacman-key --lsign-key "$MXARCH_KEY_ID" 2>&1 | tr '\r' '\n'
+    pacman_key --lsign-key "$MXARCH_KEY_ID" 2>&1 | tr '\r' '\n'
     if (( ${PIPESTATUS[0]} != 0 )); then
         rm -f "$key_file"
         error "pacman-key --lsign-key failed for $MXARCH_KEY_ID"
@@ -6564,7 +6734,7 @@ pacstrap_with_keyring_retry() {
     say "Refresh Arch signing keys after an unknown-trust failure"
     for signer in "${signers[@]}"; do
         say "Refresh signing key for $(pq "$signer")"
-        $SUDO pacman-key --refresh-keys "$signer" 2>&1 | tr '\r' '\n'
+        pacman_key --refresh-keys "$signer" 2>&1 | tr '\r' '\n'
         (( PIPESTATUS[0] == 0 )) || refresh_ret=1
     done
 
@@ -6574,7 +6744,7 @@ pacstrap_with_keyring_retry() {
         return "$ret"
     fi
 
-    $SUDO pacman-key --populate archlinux 2>&1 | tr '\r' '\n'
+    pacman_key --populate-from "$BUILD_KEYRINGS_DIR" --populate archlinux 2>&1 | tr '\r' '\n'
     if (( PIPESTATUS[0] != 0 )); then
         warn "Could not repopulate the Arch signing keyring"
         rm -f "$output"
@@ -6655,7 +6825,9 @@ flavour_list() {
 compile_pkg_list() {
     local pkg_list exclude_list result
     pkg_list=$(gather "$1")
-    exclude_list=$(gather "$2")
+    # EXCLUDE_PACKAGES: per-profile exclusions, set in the defaults file.
+    # shellcheck disable=SC2086
+    exclude_list=$(gather "$2"; printf '%s\n' ${EXCLUDE_PACKAGES:-})
     for i in $pkg_list ; do
         grep -Fxq -- "$i" <<<"$exclude_list" || result="$result $i"
     done
