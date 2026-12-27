@@ -1,0 +1,16 @@
+[Unit]
+Description=Initialize the local pacman keyring
+ConditionPathExists=!/etc/pacman.d/gnupg/.keyring-ready
+# MX Snapshot restores its own extra repository keys.
+ConditionPathExists=!/etc/systemd/system/mx-snapshot-pacman-init.service
+After=time-sync.target
+Before=systemd-user-sessions.service archlinux-keyring-wkd-sync.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pacman-key --init
+ExecStart=/usr/bin/pacman-key --populate
+ExecStart=/usr/bin/touch /etc/pacman.d/gnupg/.keyring-ready
+
+[Install]
+WantedBy=multi-user.target

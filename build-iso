@@ -3356,6 +3356,23 @@ Bootloader_Data
     fi
 }
 
+# Install the initializer at image creation time so it also covers cached chroots
+# and builds resumed at Stage 7. pacman-key --populate uses the packaged keyrings.
+install_arch_keyring_service() {
+    local units=$sqfs_dir/etc/systemd/system unit=pacman-keyring-init.service
+    local keyrings=$sqfs_dir/usr/share/pacman/keyrings
+    if grep -q '^\[mxarch\]' "$sqfs_dir/etc/pacman.conf"; then
+        [[ -s $keyrings/mxarch.gpg && -s $keyrings/mxarch-trusted ]] \
+            || fatal "Missing mxarch-repo keyring. Rebuild the Arch chroot before creating the ISO."
+    fi
+
+    $SUDO install -Dm644 "$script_dir/Input/arch/$unit" "$units/$unit" \
+        || fatal "Could not install $unit"
+    $SUDO mkdir -p "$units/multi-user.target.wants" || fatal "Could not create multi-user.target.wants"
+    $SUDO ln -sfnT "../$unit" "$units/multi-user.target.wants/$unit" \
+        || fatal "Could not enable $unit"
+}
+
 #------------------------------------------------------------------------------
 # Stage 7 creates the squashfs file
 #------------------------------------------------------------------------------
@@ -3423,8 +3440,10 @@ do_stage_7() {
     if [[ ${DISTRO_FAMILY:-debian} = arch ]]; then
         linuxfs_file=$iso_dir/arch/$ARCH/airootfs.sfs
         $SUDO mkdir -p "$(dirname "$linuxfs_file")"
-        say "Exclude /Build from Arch squashfs payload"
-        mksquash_opts+=(-e Build)
+        # Keep the private master key in the work chroot for subsequent builds.
+        install_arch_keyring_service
+        say "Exclude /Build and the build-time pacman keyring from Arch squashfs"
+        mksquash_opts+=(-e Build etc/pacman.d/gnupg)
     elif [[ ${DISTRO_FAMILY:-debian} = fedora ]]; then
         linuxfs_file=$iso_dir/LiveOS/squashfs.img
         $SUDO mkdir -p "$(dirname "$linuxfs_file")"
