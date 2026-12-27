@@ -6533,7 +6533,8 @@ archlinux_keyrings_dir() {
 # Create a pacman keyring for the bootstrap alone and set BUILD_GPGDIR to it.
 # The keys trusted here never reach the keyring of the host, which matters most
 # when the host is itself an Arch system.  It is a temporary directory because
-# the path of a gpg-agent socket can not be long; on_exit removes it as well.
+# the path of a gpg-agent socket can not be long.  It is removed after the
+# bootstrap, and on exit if that fails.
 #------------------------------------------------------------------------------
 create_build_keyring() {
     require_programs_fatal pacman-key makepkg
@@ -6541,6 +6542,9 @@ create_build_keyring() {
     BUILD_KEYRINGS_DIR=$(archlinux_keyrings_dir) \
         || fatal "Missing Arch keyring file. On Debian/MX try: sudo apt install archlinux-keyring"
     BUILD_GPGDIR=$($SUDO mktemp -d /tmp/build-iso-keyring.XXXXXX) || return 1
+    # The stages run in a pipeline when the log is on. The parent's on_exit can
+    # not see BUILD_GPGDIR then, so the shell that made the keyring removes it.
+    (( BASHPID == $$ )) || trap remove_build_keyring EXIT
 
     # An Arch host may have repositories, and their keys, besides Arch's own.
     local names=archlinux

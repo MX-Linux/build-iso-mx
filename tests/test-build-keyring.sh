@@ -45,6 +45,15 @@ remove_build_keyring
 [[ ! -e $dir && -z ${BUILD_GPGDIR:-} ]] || fail "Keyring left behind"
 grep -qF "gpgconf --homedir $dir --kill all" "$calls" || fail "gpg-agent left running"
 
+# A failure removes it too, also in the pipeline that writes the log, where the
+# exit trap of the main shell does not run.
+: > "$calls"
+{ create_build_keyring; echo "$BUILD_GPGDIR" > dir; fatal "pacstrap failed"; } 2>&1 | cat > log
+assert_eq 1 "${PIPESTATUS[0]}" "Report the failure"
+dir=$(cat dir)
+[[ $dir == /tmp/build-iso-keyring.* && ! -e $dir ]] || fail "Keyring left behind by a failure"
+grep -qF "gpgconf --homedir $dir --kill all" "$calls" || fail "gpg-agent left running by a failure"
+
 # In the chroot there is no build keyring: the target's own is used.
 : > "$calls"
 pacman_key --init
