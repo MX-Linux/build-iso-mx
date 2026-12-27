@@ -42,6 +42,21 @@ source /path/to/build-iso-mx/bash-completion/build-iso
 ````
 
 
+## Regression tests
+
+Run `./tests/run-tests.sh` as a regular user with Bash 5 or newer. To run one
+check, use its script directly, for example `./tests/test-update.sh`.
+
+The tests use temporary build trees and ignore local overrides in
+`Input/defaults-local`. They cover range selection, updates, resuming a
+build, ISO-only rebuilds, flavor previews and the Arch pacman keyring.
+With `squashfs-tools` installed, the keyring test creates and inspects a
+small image. Otherwise it checks the compressor arguments. The test checks
+the first-boot service configuration without starting systemd.
+
+GitHub Actions runs the suite with `squashfs-tools` and checks ShellCheck
+warnings and errors on pull requests and pushes to `master`.
+
 ## Signing the ISO
 
 At the end of stage 8 the ISO is signed with gpg (`SIGN_FILES="true"` in

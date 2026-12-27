@@ -1,0 +1,29 @@
+---
+name: Build script tests
+
+"on":
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck squashfs-tools
+      - name: Check shell scripts
+        run: |
+          shellcheck -S warning build-iso
+          shellcheck -S warning -P SCRIPTDIR tests/*.sh
+      - name: Run regression tests
+        run: ./tests/run-tests.sh
