@@ -45,16 +45,57 @@ remove_build_keyring
 [[ ! -e $dir && -z ${BUILD_GPGDIR:-} ]] || fail "Keyring left behind"
 grep -qF "gpgconf --homedir $dir --kill all" "$calls" || fail "gpg-agent left running"
 
-# A failure removes it too, also in the pipeline that writes the log, where the
-# exit trap of the main shell does not run.
-: > "$calls"
-{ create_build_keyring; echo "$BUILD_GPGDIR" > dir; fatal "pacstrap failed"; } 2>&1 | cat > log
-assert_eq 1 "${PIPESTATUS[0]}" "Report the failure"
-dir=$(cat dir)
-[[ $dir == /tmp/build-iso-keyring.* && ! -e $dir ]] || fail "Keyring left behind by a failure"
-grep -qF "gpgconf --homedir $dir --kill all" "$calls" || fail "gpg-agent left running by a failure"
-
 # In the chroot there is no build keyring: the target's own is used.
 : > "$calls"
 pacman_key --init
 assert_eq "pacman-key --init" "$(cat "$calls")" "Use the target keyring in the chroot"
+
+# Exercise Stage 2 through main's logging pipeline and its direct (-N) path.
+# Keep the real keyring allocation, EXIT traps and failure reporting.
+prepare_build_tree
+cp -r "$REPO_ROOT/Input/cachyos" Input/ || fail "Cannot copy profile inputs"
+sudo() { [[ $1 == sysctl ]] || fail "Unexpected sudo call"; }
+sysctl() { :; }
+convenience_link() { :; }
+update_template_file() { :; }
+do_stage_0() { leave_stage notime; }
+do_stage_1() { leave_stage notime; }
+enter_stage() {
+    [[ $1 == 2 && ${sqfs_dir:?} == "$TEST_ROOT/"* ]] || fail "Unexpected build stage"
+    # shellcheck disable=SC2034
+    SUDO='' root_path=$PATH
+}
+umount_chroot() { :; }
+restore_cache() { return 1; }
+check_errors_strict() { :; }
+refresh_build_keyring() { :; }
+pacstrap_with_keyring_retry() { return 23; }
+
+# Keep even a leaked directory inside the fixture. Simulate an early error
+# while initializing the keyring or a later failure running pacstrap.
+mktemp() { command mktemp -d "$TEST_ROOT/keyring.XXXXXX"; }
+pacman-key() {
+    [[ $3 == --init ]] || return 0
+    echo "$2" > created
+    return "$init_status"
+}
+
+check_failure() {
+    local init_status=$1 message=$2
+    shift 2
+    : > created
+    : > "$calls"
+    (main --user-default defaults-cachyos-kde "$@") > log 2>&1
+    assert_eq 1 "$?" "Bootstrap failure status"
+    grep -Fq "$message" log || { cat log; fail "Expected $message"; }
+    local keyring
+    keyring=$(<created)
+    [[ $keyring == "$TEST_ROOT/"* ]] || fail "Bootstrap never allocated a keyring"
+    [[ ! -e $keyring ]] || fail "Failed bootstrap left $keyring behind"
+    grep -Fxq "gpgconf --homedir $keyring --kill all" "$calls" || fail "Agent cleanup missing"
+}
+
+check_failure 0 "pacstrap failed"
+check_failure 1 "Could not create the pacman keyring"
+check_failure 0 "pacstrap failed" -N
+check_failure 1 "Could not create the pacman keyring" -N

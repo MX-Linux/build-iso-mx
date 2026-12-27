@@ -629,7 +629,12 @@ main() {
             # The tee and sed only apply to stdrr. Stdout goes right through.
             # This highlights stderr output and stores it in a file which we
             # periodically scan with the check_errors_* routines
-            main_case  7>&1 1>&2 2>&7 \
+            {
+                # Stage 2 creates its temporary keyring in this subshell.
+                # The parent's on_exit cannot see the path if bootstrap fails.
+                trap remove_build_keyring EXIT
+                main_case
+            } 7>&1 1>&2 2>&7 \
                 | tee -a "$err_file" | sed -e "s/^/$red/" -e "s/$/$nc/"
 
             # The redirects above cause main_case() to launch in a subshell which
@@ -6533,8 +6538,7 @@ archlinux_keyrings_dir() {
 # Create a pacman keyring for the bootstrap alone and set BUILD_GPGDIR to it.
 # The keys trusted here never reach the keyring of the host, which matters most
 # when the host is itself an Arch system.  It is a temporary directory because
-# the path of a gpg-agent socket can not be long.  It is removed after the
-# bootstrap, and on exit if that fails.
+# the path of a gpg-agent socket can not be long; on_exit removes it as well.
 #------------------------------------------------------------------------------
 create_build_keyring() {
     require_programs_fatal pacman-key makepkg
@@ -6542,9 +6546,6 @@ create_build_keyring() {
     BUILD_KEYRINGS_DIR=$(archlinux_keyrings_dir) \
         || fatal "Missing Arch keyring file. On Debian/MX try: sudo apt install archlinux-keyring"
     BUILD_GPGDIR=$($SUDO mktemp -d /tmp/build-iso-keyring.XXXXXX) || return 1
-    # The stages run in a pipeline when the log is on. The parent's on_exit can
-    # not see BUILD_GPGDIR then, so the shell that made the keyring removes it.
-    (( BASHPID == $$ )) || trap remove_build_keyring EXIT
 
     # An Arch host may have repositories, and their keys, besides Arch's own.
     local names=archlinux
