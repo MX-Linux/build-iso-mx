@@ -17,6 +17,8 @@ STUB
 printf '#!/bin/sh\nexit 0\n' > bin/curl
 chmod +x bin/* || fail "Cannot create stubs"
 PATH=$TEST_ROOT/bin:$PATH
+# shellcheck disable=SC2034
+root_path=$PATH
 archlinux_keyrings_dir() { echo "$TEST_ROOT/keyrings"; }
 
 echo key > profile.asc
