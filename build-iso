@@ -29,6 +29,8 @@ VERSION_DATE="March 24, 2023"
 ME=${0##*/}
 
 UPDATE_SKIP_PART="2-10,14-17,19"
+ARCH_UPDATE_SKIP_PART="3-10,14-17,19"
+FEDORA_UPDATE_SKIP_PART="2-7"
 ISO_SKIP_STAGE="2-5,7"
 
 unset ARCH
@@ -268,7 +270,6 @@ main() {
 
     if [[ -n $update_mode ]]; then
         : "${start_from:=$((chroot_stage - 1))}"
-        SKIP_PART="$SKIP_PART${SKIP_PART:+,}$UPDATE_SKIP_PART"
     fi
 
     [[ -n $reset_mode ]] && : "${start_from:=0}"
@@ -508,7 +509,17 @@ main() {
         : > "$did_stage_file"
     fi
 
-    [[ -n $update_mode ]] && say "update mode: skipping parts $(pq "$SKIP_PART")"
+    if [[ -n $update_mode ]]; then
+        # Arch refreshes pacman in part 2. Fedora handles package changes in 8-10.
+        local update_skip
+        case ${DISTRO_FAMILY:-debian} in
+            arch)   update_skip=$ARCH_UPDATE_SKIP_PART ;;
+            fedora) update_skip=$FEDORA_UPDATE_SKIP_PART ;;
+            *)      update_skip=$UPDATE_SKIP_PART ;;
+        esac
+        SKIP_PART="$SKIP_PART${SKIP_PART:+,}$update_skip"
+        say "update mode: skipping parts $(pq "$SKIP_PART")"
+    fi
 
     # shellcheck disable=SC2086
     expand_parts $part_env $stage_env
@@ -594,6 +605,10 @@ main() {
 
         if has_word SKIP_STAGE "$stage"; then
             say "Skipping stage $(pqn "$stage")"
+            # There is no next stage to advance to after cleanup.
+            (( stage == 9 )) && my_exit 0
+            # Never mark skipped stages complete on an unfinished ISO tree.
+            [[ -z $iso_only ]] || require_iso_inputs
             leave_stage notime
             continue
         fi
@@ -2093,7 +2108,7 @@ do_stage_4_arch() {
         import_mxarch_key
         # For -Syu we do not need --needed, but it's harmless; keep the wrapper
         # to guarantee --noconfirm and mount setup.
-        arch_pacman -Syu
+        arch_pacman -Syu || fatal "Failed to update Arch packages"
         if [[ $PACMAN_CLEAR_CACHE == true ]] && ! mountpoint -q "$PACMAN_CACHE_DIR"; then rm -rf "${PACMAN_CACHE_DIR:?}"/* 2>/dev/null; fi
         end_part_lax
     fi
@@ -2212,7 +2227,7 @@ do_stage_4_arch() {
     fi
 
     if do_part 14 "Update system after installing custom packages"; then
-        arch_pacman -Syu
+        arch_pacman -Syu || fatal "Failed to update Arch packages"
         if [[ $PACMAN_CLEAR_CACHE == true ]] && ! mountpoint -q "$PACMAN_CACHE_DIR"; then rm -rf "${PACMAN_CACHE_DIR:?}"/* 2>/dev/null; fi
         end_part_lax
     fi
@@ -2227,7 +2242,9 @@ do_stage_4_arch() {
     if gather_any add && do_part 12 "Add some packages"; then
         # shellcheck disable=SC2206,SC2207
         local pkgs=( $(compile_pkg_list add exclude-chroot) )
-        (( ${#pkgs[@]} > 0 )) && arch_pacman -S --needed "${pkgs[@]}"
+        if (( ${#pkgs[@]} > 0 )); then
+            arch_pacman -S --needed "${pkgs[@]}" || fatal "Failed to add Arch packages"
+        fi
         if [[ $PACMAN_CLEAR_CACHE == true ]] && ! mountpoint -q "$PACMAN_CACHE_DIR"; then rm -rf "${PACMAN_CACHE_DIR:?}"/* 2>/dev/null; fi
         end_part_lax
     fi
@@ -2929,8 +2946,24 @@ Eth0_entry
 #------------------------------------------------------------------------------
 # Stage 6
 #------------------------------------------------------------------------------
+require_iso_inputs() {
+    # ISO-only builds skip the chroot and SquashFS stages. Reuse the matching
+    # kernel, initramfs and root filesystem already in the ISO tree.
+    local file
+    local -a files
+    case ${DISTRO_FAMILY:-debian} in
+        arch)   files=("arch/boot/$ARCH/vmlinuz-linux" "arch/boot/$ARCH/archiso.img" "arch/$ARCH/airootfs.sfs") ;;
+        fedora) files=(boot/vmlinuz-linux boot/initramfs-live.img LiveOS/squashfs.img) ;;
+        debian) files=(antiX/vmlinuz antiX/initrd.gz antiX/linuxfs) ;;
+    esac
+    for file in "${files[@]}"; do
+        [[ -f $iso_dir/$file && -s $iso_dir/$file ]] || fatal "ISO-only rebuild requires a nonempty file: $iso_dir/$file"
+    done
+}
+
 do_stage_6() {
     enter_stage 6 "Prepare iso directory"
+    [[ -z $iso_only ]] || require_iso_inputs
 
     if [[ ${DISTRO_FAMILY:-debian} = arch ]]; then
         do_stage_6_arch
@@ -2944,9 +2977,6 @@ do_stage_6() {
         return
     fi
     local initrd_gz=$iso_dir/antiX/initrd.gz
-    if [[ -n $iso_only && ! ( -f $initrd_gz && -s $initrd_gz ) ]]; then
-        fatal "ISO-only rebuild requires the existing kernel initrd: $initrd_gz"
-    fi
 
     # (0) Populate iso dir with boilerplate files
     # (1) Copy flavour-dependent bootloader.cfg files via inheritance
@@ -3188,23 +3218,8 @@ generate_archiso_image() (
     [[ -s $tmp ]] && chmod 0644 "$tmp" && mv -fT -- "$tmp" "$image"
 )
 
-do_stage_6_arch() {
-    require_programs grub-mkrescue
-
-    # Minimal archiso-style layout:
-    #   /arch/<arch>/airootfs.sfs (created in Stage 7)
-    #   /arch/boot/<arch>/vmlinuz-linux
-    #   /arch/boot/<arch>/archiso.img
-    local arch_dir=$iso_dir/arch
-    local boot_dir=$arch_dir/boot/$ARCH
-    local rootfs_dir=$arch_dir/$ARCH
-
-    mkdir -p "$boot_dir" "$rootfs_dir" "$iso_dir/boot/grub"
-
-    # Copy GRUB theme and configuration from template
-    say "Copy GRUB theme and configuration for Arch ISO"
-    copy_template_dir -u iso "$iso_dir"
-
+copy_arch_boot_images() {
+    local boot_dir=$1
     local kimg=$sqfs_dir/boot/${K_BOOT_IMAGE:-vmlinuz-linux}
     local initrd_img=$sqfs_dir/boot/archiso.img
     [[ -e "$kimg" ]] || error "Missing kernel image in squashfs: $(pqw "${kimg#"$sqfs_dir"}")"
@@ -3243,6 +3258,28 @@ MKINITCPIO
 
     $SUDO cp "$kimg" "$boot_dir/vmlinuz-linux"
     $SUDO cp "$initrd_img" "$boot_dir/archiso.img"
+}
+
+do_stage_6_arch() {
+    require_programs grub-mkrescue
+
+    # Minimal archiso-style layout:
+    #   /arch/<arch>/airootfs.sfs (created in Stage 7)
+    #   /arch/boot/<arch>/vmlinuz-linux
+    #   /arch/boot/<arch>/archiso.img
+    local arch_dir=$iso_dir/arch
+    local boot_dir=$arch_dir/boot/$ARCH
+    local rootfs_dir=$arch_dir/$ARCH
+
+    mkdir -p "$boot_dir" "$rootfs_dir" "$iso_dir/boot/grub"
+
+    # Copy GRUB theme and configuration from template
+    say "Copy GRUB theme and configuration for Arch ISO"
+    copy_template_dir -u iso "$iso_dir"
+
+    if [[ -z $iso_only ]]; then
+        copy_arch_boot_images "$boot_dir"
+    fi
 
     # Provide package list (useful for debugging/remaster workflows)
     if [[ -r "$work_dir/package-list.out" ]]; then
@@ -3284,22 +3321,8 @@ Bootloader_Data
 #------------------------------------------------------------------------------
 # Fedora ISO directory preparation (Stage 6)
 #------------------------------------------------------------------------------
-do_stage_6_fedora() {
-    require_programs grub-mkrescue
-
-    # Minimal Fedora Live layout:
-    #   /LiveOS/squashfs.img   (created in Stage 7)
-    #   /boot/vmlinuz-linux
-    #   /boot/initramfs-live.img
-    local liveos_dir=$iso_dir/LiveOS
-    local boot_iso_dir=$iso_dir/boot
-
-    mkdir -p "$liveos_dir" "$boot_iso_dir" "$iso_dir/boot/grub"
-
-    # Copy GRUB theme and configuration from template
-    say "Copy GRUB theme and configuration for Fedora ISO"
-    copy_template_dir -u iso "$iso_dir"
-
+copy_fedora_boot_images() {
+    local boot_iso_dir=$1
     local kernel_ver=${K_MODVER:-}
     [[ -n $kernel_ver && $kernel_ver != */* ]] || fatal "Missing or invalid Fedora kernel version from Stage 4"
     local kimg="$sqfs_dir/boot/vmlinuz-$kernel_ver"
@@ -3318,6 +3341,27 @@ Dracut
 
     $SUDO cp "$kimg" "$boot_iso_dir/vmlinuz-linux" || fatal "Could not stage Fedora kernel"
     $SUDO cp "$sqfs_dir/boot/initramfs-live.img" "$boot_iso_dir/initramfs-live.img" || fatal "Could not stage Fedora initramfs"
+}
+
+do_stage_6_fedora() {
+    require_programs grub-mkrescue
+
+    # Minimal Fedora Live layout:
+    #   /LiveOS/squashfs.img   (created in Stage 7)
+    #   /boot/vmlinuz-linux
+    #   /boot/initramfs-live.img
+    local liveos_dir=$iso_dir/LiveOS
+    local boot_iso_dir=$iso_dir/boot
+
+    mkdir -p "$liveos_dir" "$boot_iso_dir" "$iso_dir/boot/grub"
+
+    # Copy GRUB theme and configuration from template
+    say "Copy GRUB theme and configuration for Fedora ISO"
+    copy_template_dir -u iso "$iso_dir"
+
+    if [[ -z $iso_only ]]; then
+        copy_fedora_boot_images "$boot_iso_dir"
+    fi
 
     # Provide package list (useful for debugging/remaster workflows)
     if [[ -r "$work_dir/package-list.out" ]]; then
@@ -3516,6 +3560,8 @@ do_stage_8() {
  	fi
 
     enter_stage 8 "Create iso file"
+    # A resumed build can start here without running Stage 6.
+    [[ -z $iso_only ]] || require_iso_inputs
 
     report_size "$iso_dir"
 
@@ -4078,8 +4124,8 @@ do_part() {
     _end_part_
     local part=$1 title=${2#!}
     local pnum="$text_co$part$nc" ptitle="${title2:-$title}"
-    LAST_PART=$part
     _do_part_ || return 1
+    LAST_PART=$part
 
     local pnum
     pnum="$(printf "%2d" "$part")"
@@ -4161,6 +4207,7 @@ show_tmpfs_and_mem() {
 }
 
 _end_part_() {
+    [[ -n $LAST_PART ]] || return 0
     local title
     title="$(echo "$LAST_TITLE" | strip_color)"
 
@@ -4169,10 +4216,10 @@ _end_part_() {
         _end_timer_ PART_TIME "$title"
     fi
 
-    [[ -n $LAST_PART && -w "$partial_file" ]] && ! grep "^$LAST_PART" "$partial_file" \
+    [[ -w "$partial_file" ]] && ! grep -Fxq -- "$LAST_PART" "$partial_file" \
         && echo "$LAST_PART" >> "$partial_file"
 
-    if  [[ -n $LAST_PART ]] && has_word EXIT_PART "$LAST_PART"; then
+    if has_word EXIT_PART "$LAST_PART"; then
         _say_ "Exit after part ($text_co$LAST_PART$nc) $title"
         my_exit
     fi
@@ -5884,7 +5931,7 @@ expand_parts() {
 expand_range() {
     local range
     range="$(_expand_range_ "$1")"
-    echo "${range// /,}"
+    printf '%s\n' "${range//$'\n'/,}"
 }
 
 _expand_range_() {
