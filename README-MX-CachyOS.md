@@ -3,10 +3,11 @@
 MX on CachyOS: the Arch profile of build-iso with the CachyOS repositories in
 front of Arch's own. Needs a CPU with x86-64-v3 (AVX2), to build and to run.
 
-**State:** the first KDE ISO (3.5 GB, about 40 minutes to build) starts and installs
-on a virtual machine. Xfce is prepared but not built.
+**State:** alpha. The KDE ISO (3.4 GB, about 40 minutes for the first build) has
+been started and installed on a VMware virtual machine only. Xfce is prepared but
+not built.
 
-The version is the one of MX Linux plus a number of ours (25.4.1). The name is
+The version is the one of MX Linux plus one more number (25.4.1). The name is
 "MX CachyOS" on screen and `MX-CachyOS` in file names.
 `Input/cachyos/setup-target.sh` sets it in the target, with the boot menu, the
 splash, the language chosen in the installer (`update-locale`) and a unit that makes
