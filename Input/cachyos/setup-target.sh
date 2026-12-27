@@ -144,7 +144,7 @@ ExecStart=/usr/bin/touch /etc/pacman.d/gnupg/.keyring-ready
 [Install]
 WantedBy=multi-user.target
 END
-systemctl enable pacman-keyring-init.service
+systemctl enable pacman-keyring-init.service 2>&1
 
 # The agent pacman-key leaves behind would stop the build with a question.
 gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null || true
