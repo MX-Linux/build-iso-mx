@@ -61,6 +61,8 @@ LIVE_USER="demo"
 
 ENABLE_LOCALES="Single"
 LOCALE="en_US.UTF-8"
+# Languages offered by the installer besides LOCALE.
+EXTRA_LOCALES="it_IT.UTF-8 fr_FR.UTF-8 en_GB.UTF-8 de_DE.UTF-8 es_ES.UTF-8 pt_PT.UTF-8 pt_BR.UTF-8"
 TIME_ZONE="America/New_York"
 
 ISO_SHELL="/usr/bin/fish"

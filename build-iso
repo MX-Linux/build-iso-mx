@@ -2122,6 +2122,14 @@ do_stage_4_arch() {
                             -e "s/^#\\s*(${locale_re}[[:space:]]+.*)/\\1/" /etc/locale.gen;;
                 *) error "Bad ENABLE_LOCALES: $ENABLE_LOCALES" ;;
             esac
+            # EXTRA_LOCALES: more locales to build, whatever ENABLE_LOCALES says.
+            # The installer offers only those that exist (locale -a).
+            local extra_locale
+            for extra_locale in ${EXTRA_LOCALES:-}; do
+                sed -i -r "s/^#\\s*(${extra_locale//./\\.}[[:space:]]+.*)/\\1/" /etc/locale.gen
+                grep -q "^${extra_locale//./\\.}[[:space:]]" /etc/locale.gen \
+                    || error "Locale $(pqw "$extra_locale") not found in /etc/locale.gen"
+            done
             locale-gen
             local normalized_locale
             normalized_locale=$(echo "$LOCALE" | tr '[:upper:]' '[:lower:]')
