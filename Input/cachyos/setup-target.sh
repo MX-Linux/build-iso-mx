@@ -59,7 +59,7 @@ if [[ -d $themes/mx_linux ]]; then
     sed -i "s/MX[- ]Linux/$screen_name/g" "$themes/mx_cachyos/theme.txt"
 fi
 if [[ -f /etc/default/grub ]]; then
-    sed -i "s|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR=\"$screen_name\"|" /etc/default/grub
+    sed -i "s|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR=\"$screen_name${variant:+ $variant}\"|" /etc/default/grub
     [[ -d $themes/mx_cachyos ]] \
         && sed -i "s|^GRUB_THEME=.*|GRUB_THEME=\"$themes/mx_cachyos/theme.txt\"|" /etc/default/grub
 fi
